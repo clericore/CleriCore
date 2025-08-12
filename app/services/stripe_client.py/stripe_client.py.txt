@@ -1,0 +1,9 @@
+import stripe
+from app.core.config import settings
+
+stripe.api_key = settings.stripe_secret_key or ""
+stripe.api_version = "2024-06-20"
+
+def ensure_api_key():
+    if not settings.stripe_secret_key:
+        raise RuntimeError("STRIPE_SECRET_KEY not configured")

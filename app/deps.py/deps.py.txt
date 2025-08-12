@@ -1,0 +1,56 @@
+from typing import Optional
+import uuid
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+
+from app.db.session import SessionLocal
+from app.core.security import decode_token
+from app.models import Membership
+from app.models import Role as RoleEnum
+from pydantic import BaseModel
+
+security = HTTPBearer(auto_error=False)
+
+class Identity(BaseModel):
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID
+    role: RoleEnum
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+async def get_current_identity(
+    db: Session = Depends(get_db),
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> Identity:
+    if not creds:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        data = decode_token(creds.credentials)
+        user_id = uuid.UUID(data["sub"])  # user id
+        tenant_id = uuid.UUID(data["tenant_id"])  # active tenant context
+        role = RoleEnum(data.get("role", "viewer"))
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    mem = db.execute(
+        select(Membership).where(Membership.user_id == user_id, Membership.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if not mem:
+        raise HTTPException(status_code=403, detail="No membership for tenant")
+
+    return Identity(user_id=user_id, tenant_id=tenant_id, role=mem.role)
+
+class RequireRole:
+    def __init__(self, *roles: RoleEnum):
+        self.roles = set(roles)
+    def __call__(self, ident: Identity = Depends(get_current_identity)) -> Identity:
+        if self.roles and ident.role not in self.roles:
+            raise HTTPException(status_code=403, detail="Insufficient role")
+        return ident

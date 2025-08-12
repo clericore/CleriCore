@@ -1,0 +1,75 @@
+# (Save this as an HTML file under app/templates)
+"""
+<!doctype html>
+<html>
+  <body>
+    <table style="width:100%">
+      <tr>
+        <td>
+          <div class="brand">{{ tenant.name }}</div>
+          <div class="small">{{ tenant.address or '' }}</div>
+          <div class="small">{{ tenant.email or '' }}</div>
+        </td>
+        <td class="right">
+          <h1>Invoice {{ invoice.number }}</h1>
+          <div class="badge">{{ invoice.status|upper }}</div>
+          <div class="small">Issue: {{ invoice.issue_date }}</div>
+          <div class="small">Due: {{ invoice.due_date or '—' }}</div>
+        </td>
+      </tr>
+    </table>
+
+    <h3>Bill To</h3>
+    <div>{{ client.name }}</div>
+    <div class="small">{{ client.email or '' }}</div>
+
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Description</th>
+          <th class="right">Qty</</th>
+          <th class="right">Unit</th>
+          <th class="right">Tax %</th>
+          <th class="right">Line Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td>{{ item.description }}</td>
+          <td class="right">{{ '%.2f'|format(item.quantity) }}</td>
+          <td class="right">{{ '%.2f'|format(item.unit_price) }}</td>
+          <td class="right">{{ '%.2f'|format(item.tax_rate_pct) }}</td>
+          <td class="right">{{ '%.2f'|format(item.total) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <table class="totals">
+      <tr>
+        <td class="right">Subtotal</td>
+        <td class="right" style="width:120px">{{ '%.2f'|format(invoice.subtotal) }}</td>
+      </tr>
+      <tr>
+        <td class="right">Tax</td>
+        <td class="right">{{ '%.2f'|format(invoice.tax_total) }}</td>
+      </tr>
+      <tr>
+        <td class="right">Discounts</td>
+        <td class="right">{{ '%.2f'|format(invoice.discount_total) }}</td>
+      </tr>
+      <tr>
+        <td class="right"><strong>Total</strong></td>
+        <td class="right"><strong>{{ '%.2f'|format(invoice.total) }}</strong></td>
+      </tr>
+      <tr>
+        <td class="right">Balance Due</td>
+        <td class="right">{{ '%.2f'|format(invoice.balance_due) }}</td>
+      </tr>
+    </table>
+
+    <p class="small">Notes: {{ invoice.notes or '' }}</p>
+  </body>
+</html>
+"""

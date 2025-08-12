@@ -1,0 +1,22 @@
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+from sqlalchemy import select
+from typing import List
+
+from app.deps import get_db, get_current_identity, RequireRole, Identity
+from app.models import Client
+from app.schemas import ClientIn, ClientOut, Role
+
+router = APIRouter(prefix="/clients", tags=["clients"]) 
+
+@router.get("/", response_model=List[ClientOut])
+def list_clients(ident: Identity = Depends(get_current_identity), db: Session = Depends(get_db)):
+    return db.execute(select(Client).where(Client.tenant_id == ident.tenant_id, Client.deleted_at.is_(None))).scalars().all()
+
+@router.post("/", response_model=ClientOut, dependencies=[Depends(RequireRole(Role.owner, Role.admin, Role.staff))])
+def create_client(payload: ClientIn, ident: Identity = Depends(get_current_identity), db: Session = Depends(get_db)):
+    c = Client(tenant_id=ident.tenant_id, **payload.model_dump())
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return c

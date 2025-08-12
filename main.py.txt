@@ -1,0 +1,51 @@
+from fastapi import FastAPI, Depends, HTTPException, Path
+from pydantic import BaseModel, EmailStr
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+
+from app.db import SessionLocal
+from app.models import User
+
+app = FastAPI()
+
+# ---------- Pydantic models ----------
+class UserIn(BaseModel):
+    email: EmailStr
+
+class UserOut(BaseModel):
+    id: int
+    email: EmailStr
+    class Config:
+        from_attributes = True  # pydantic v2
+
+class UserUpdate(BaseModel):
+    email: EmailStr
+
+# ---------- DB session dependency ----------
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+# ---------- Routes ----------
+@app.get("/")
+def health():
+    return {"ok": True}
+
+@app.post("/users", response_model=UserOut, status_code=201)
+def create_user(payload: UserIn, db: Session = Depends(get_db)):
+    user = User(email=payload.email)
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email already exists")
+    db.refresh(user)
+    return user
+
+@app.get("/users", response_model=list[UserOut])
+def list_users(db: Session = Depends(get_db)):
+    return db.que

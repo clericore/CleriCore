@@ -1,0 +1,114 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+from sqlalchemy import select, text
+from datetime import datetime
+
+from app.deps import get_db, get_current_identity, Identity, RequireRole
+from app.models import Invoice, InvoiceItem, Client, Tenant, LineType
+from app.schemas import Role, InvoiceIn, InvoiceOut, InvoiceItemIn
+from app.services.pdf import render_invoice_pdf, InvoiceRenderContext
+from app.services import storage
+
+router = APIRouter(prefix="/invoices", tags=["invoices"]) 
+
+# helpers
+
+def next_invoice_number(db: Session, tenant_id):
+    db.execute(text("""
+        INSERT INTO invoice_sequences (tenant_id, last_number)
+        VALUES (:tid, 0)
+        ON CONFLICT (tenant_id) DO NOTHING;
+    """), {"tid": str(tenant_id)})
+    seq = db.execute(text("SELECT last_number FROM invoice_sequences WHERE tenant_id = :tid FOR UPDATE"), {"tid": str(tenant_id)}).scalar_one()
+    new_num = seq + 1
+    db.execute(text("UPDATE invoice_sequences SET last_number = :n WHERE tenant_id = :tid"), {"n": new_num, "tid": str(tenant_id)})
+    return f"C-{datetime.utcnow().year}-{new_num:06d}"
+
+@router.post("/", response_model=InvoiceOut)
+def create_invoice(payload: InvoiceIn, ident: Identity = Depends(get_current_identity), db: Session = Depends(get_db)):
+    subtotal = sum(i.quantity * i.unit_price for i in payload.items)
+    tax_total = sum((i.quantity * i.unit_price) * (i.tax_rate_pct / 100.0) for i in payload.items)
+    total = subtotal + tax_total
+    number = next_invoice_number(db, ident.tenant_id)
+
+    inv = Invoice(
+        tenant_id=ident.tenant_id,
+        client_id=payload.client_id,
+        number=number,
+        issue_date=payload.issue_date,
+        due_date=payload.due_date,
+        currency=payload.currency,
+        subtotal=subtotal,
+        tax_total=tax_total,
+        discount_total=0,
+        total=total,
+        balance_due=total,
+        status="draft",
+        notes=payload.notes,
+    )
+    db.add(inv)
+    db.flush()
+
+    for item in payload.items:
+        line_total = float(item.quantity * item.unit_price * (1 + (item.tax_rate_pct/100.0)))
+        db.add(InvoiceItem(
+            tenant_id=ident.tenant_id,
+            invoice_id=inv.id,
+            line_type=item.line_type,
+            description=item.description,
+            quantity=item.quantity,
+            unit_price=item.unit_price,
+            tax_rate_pct=item.tax_rate_pct,
+            total=line_total,
+        ))
+
+    db.commit()
+    db.refresh(inv)
+    return inv
+
+@router.post("/{invoice_id}/send")
+def send_invoice(invoice_id: str, ident: Identity = Depends(RequireRole(Role.owner, Role.admin)), db: Session = Depends(get_db)):
+    inv = db.execute(select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == ident.tenant_id)).scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
+    client = db.execute(select(Client).where(Client.id == inv.client_id)).scalar_one()
+    tenant = db.execute(select(Tenant).where(Tenant.id == ident.tenant_id)).scalar_one()
+    items = db.execute(select(InvoiceItem).where(InvoiceItem.invoice_id == inv.id).order_by(InvoiceItem.created_at)).scalars().all()
+
+    ctx = InvoiceRenderContext(
+        tenant={"name": tenant.name, "address": None, "email": None},
+        client={"name": client.name, "email": str(client.email) if client.email else None},
+        invoice={
+            "number": inv.number,
+            "status": str(inv.status),
+            "issue_date": inv.issue_date,
+            "due_date": inv.due_date,
+            "subtotal": float(inv.subtotal),
+            "tax_total": float(inv.tax_total),
+            "discount_total": float(inv.discount_total),
+            "total": float(inv.total),
+            "balance_due": float(inv.balance_due),
+            "notes": inv.notes,
+        },
+        items=[{
+            "description": it.description,
+            "quantity": float(it.quantity),
+            "unit_price": float(it.unit_price),
+            "tax_rate_pct": float(it.tax_rate_pct),
+            "total": float(it.total),
+        } for it in items]
+    )
+
+    pdf_bytes = render_invoice_pdf(ctx)
+    key = f"tenants/{ident.tenant_id}/invoices/{inv.number}.pdf"
+    storage.put_bytes(key, pdf_bytes, content_type="application/pdf", public=False)
+
+    inv.pdf_storage_key = key
+    if str(inv.status) == "draft":
+        inv.status = "sent"
+    db.commit()
+
+    from app.services.storage import presign
+    url = presign(key, expires=3600)
+    return {"ok": True, "pdf": {"key": key, "url": url}}

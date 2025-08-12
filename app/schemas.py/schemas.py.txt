@@ -1,0 +1,95 @@
+from __future__ import annotations
+import uuid
+from datetime import datetime, date
+from typing import Optional, List
+from pydantic import BaseModel, EmailStr
+from app.models import Role, LineType, InvoiceStatus, PaymentMethod, PaymentStatus
+
+class ClientIn(BaseModel):
+    name: str
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = None
+    billing_addr: Optional[str] = None
+    notes: Optional[str] = None
+
+class ClientOut(ClientIn):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    class Config:
+        from_attributes = True
+
+class ProjectIn(BaseModel):
+    name: str
+    client_id: Optional[uuid.UUID] = None
+    hourly_rate: Optional[float] = None
+    is_active: Optional[bool] = True
+
+class ProjectOut(ProjectIn):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    class Config:
+        from_attributes = True
+
+class TimeEntryIn(BaseModel):
+    project_id: Optional[uuid.UUID] = None
+    client_id: Optional[uuid.UUID] = None
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    duration_min: Optional[int] = None
+    notes: Optional[str] = None
+    billable: bool = True
+
+class TimeEntryOut(TimeEntryIn):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    class Config:
+        from_attributes = True
+
+class InvoiceItemIn(BaseModel):
+    line_type: LineType = LineType.service
+    description: str
+    quantity: float = 1
+    unit_price: float = 0
+    tax_rate_pct: float = 0
+
+class InvoiceIn(BaseModel):
+    client_id: uuid.UUID
+    issue_date: date
+    due_date: Optional[date] = None
+    currency: str = "USD"
+    notes: Optional[str] = None
+    items: List[InvoiceItemIn] = []
+
+class InvoiceOut(BaseModel):
+    id: uuid.UUID
+    number: str
+    client_id: uuid.UUID
+    status: InvoiceStatus
+    subtotal: float
+    tax_total: float
+    discount_total: float
+    total: float
+    balance_due: float
+    created_at: datetime
+    class Config:
+        from_attributes = True
+
+class PaymentIn(BaseModel):
+    invoice_id: uuid.UUID
+    amount: float
+    currency: str = "USD"
+    method: Optional[PaymentMethod] = None
+    status: PaymentStatus = PaymentStatus.processing
+
+class PaymentOut(BaseModel):
+    id: uuid.UUID
+    invoice_id: uuid.UUID
+    amount: float
+    status: PaymentStatus
+    created_at: datetime
+    class Config:
+        from_attributes = True

@@ -1,0 +1,65 @@
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from sqlalchemy.orm import Session
+from datetime import datetime
+import json
+
+from app.deps import get_db
+from app.core.config import settings
+from app.models import Invoice, Payment, PaymentStatus, PaymentMethod, StripeEvent
+import stripe
+
+router = APIRouter(prefix="/webhooks", tags=["webhooks"]) 
+
+@router.post("/stripe")
+async def stripe_webhook(request: Request, db: Session = Depends(get_db), stripe_signature: str = Header(None, alias="stripe-signature")):
+    payload = await request.body()
+    if not settings.stripe_webhook_secret:
+        raise HTTPException(status_code=500, detail="Stripe webhook secret not configured")
+    try:
+        event = stripe.Webhook.construct_event(payload=payload, sig_header=stripe_signature, secret=settings.stripe_webhook_secret)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Webhook verification failed: {e}")
+
+    exists = db.query(StripeEvent).filter(StripeEvent.stripe_event_id == event.id).first()
+    if exists:
+        return {"ok": True, "duplicate": True}
+
+    evt = StripeEvent(stripe_event_id=event.id, type=event["type"], payload=json.loads(payload.decode("utf-8")))
+    db.add(evt)
+    db.flush()
+
+    try:
+        etype = event["type"]
+        data = event["data"]["object"]
+        if etype == "payment_intent.succeeded":
+            metadata = data.get("metadata", {})
+            invoice_id = metadata.get("invoice_id")
+            amount = data.get("amount", 0) / 100.0
+            method = data.get("payment_method_types", [None])[0]
+            inv = db.query(Invoice).filter(Invoice.id == invoice_id).one_or_none()
+            if inv:
+                p = Payment(
+                    tenant_id=inv.tenant_id,
+                    invoice_id=inv.id,
+                    amount=amount,
+                    currency=inv.currency,
+                    method=PaymentMethod.card if method == "card" else (PaymentMethod.ach if method == "us_bank_account" else None),
+                    status=PaymentStatus.succeeded,
+                    stripe_payment_intent_id=data.get("id"),
+                    received_at=datetime.utcnow(),
+                )
+                db.add(p)
+                inv.balance_due = float(max(0.0, float(inv.balance_due) - amount))
+                if inv.balance_due == 0:
+                    inv.status = "paid"
+                elif inv.balance_due < inv.total:
+                    inv.status = "partial"
+        evt.processed_at = datetime.utcnow()
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        evt.processing_error = str(e)
+        db.commit()
+        raise HTTPException(status_code=500, detail=f"Processing error: {e}")
+
+    return {"ok": True}

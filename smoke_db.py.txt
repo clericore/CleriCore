@@ -1,0 +1,14 @@
+# scripts/smoke_db.py
+from sqlalchemy.orm import Session
+from app.db import SessionLocal
+from app.models import User
+
+def main():
+    with SessionLocal() as db:  # type: Session
+        db.add(User(email="test@example.com"))
+        db.commit()
+        emails = [u.email for u in db.query(User).all()]
+        print("Users:", emails)
+
+if __name__ == "__main__":
+    main()
